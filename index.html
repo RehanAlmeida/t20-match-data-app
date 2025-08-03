@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>T20 Ball-by-Ball Data Processor</title>
+    <script src="https://cdn.jsdelivr.net/npm/papaparse@5.3.2/papaparse.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f2f2f2;
+            color: #333;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #fff;
+            border-radius: 10px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        }
+        h2 {
+            color: #2c3e50;
+        }
+        input[type="file"] {
+            margin: 10px 0;
+        }
+        button {
+            background-color: #3498db;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        button:hover {
+            background-color: #2980b9;
+        }
+        #result, #fileInfo {
+            margin-top: 20px;
+            padding: 15px;
+            background: #ecf0f1;
+            border-radius: 8px;
+        }
+        a#downloadLink {
+            display: none;
+            margin-top: 15px;
+            background: #27ae60;
+            color: white;
+            padding: 10px 15px;
+            border-radius: 5px;
+            text-decoration: none;
+        }
+        a#downloadLink:hover {
+            background: #1e8449;
+        }
+    </style>
+</head>
+<body>
+    <h2>T20 Ball-by-Ball Data Processor</h2>
+    <input type="file" id="jsonInput" accept="application/json" onchange="showFileName()" />
+    <div id="fileInfo"></div>
+    <button onclick="processData()">Process</button>
+
+    <div id="result"></div>
+
+    <a id="downloadLink">Download Processed CSV</a>
+    <a id="downloadLink2" style="display:none; margin-left: 10px;">Download Overs Summary CSV</a>
+
+    <script>
+    function showFileName() {
+        const fileInput = document.getElementById('jsonInput');
+        const fileInfo = document.getElementById('fileInfo');
+        if (fileInput.files.length > 0) {
+            fileInfo.textContent = `Selected File: ${fileInput.files[0].name}`;
+        }
+    }
+
+    function processData() {
+        const input = document.getElementById('jsonInput').files[0];
+        if (!input) return alert('Please upload a JSON file');
+
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            try {
+                const json = JSON.parse(e.target.result);
+                const matchData = Object.values(json)[0][0];
+                const matchKey = Object.keys(matchData)[0];
+                const inningsList = matchData[matchKey];
+
+                const ballRows = [];
+
+                for (const innings of inningsList) {
+                    const inningsNumber = innings["innings"];
+                    for (const overKey in innings) {
+                        if (["innings", "sync_time"].includes(overKey)) continue;
+                        for (const ball of innings[overKey]) {
+                            const players = ball.players || [];
+                            const playerCount = players.length;
+                            const missingPlayers = players.filter(p => p.player_name === "-1").length;
+
+                            ballRows.push({
+                                innings: inningsNumber,
+                                over: ball.over,
+                                ball: ball.ball,
+                                ball_id: ball._id,
+                                qt_time: ball.qt_time,
+                                is_extra: ball.is_extra,
+                                flip: ball.flip,
+                                frame_hash: ball.frame_hash,
+                                player_count: playerCount,
+                                missing_players: missingPlayers
+                            });
+                        }
+                    }
+                }
+
+                // Health checks
+                const overCounts = {};
+                const emptyBalls = [];
+                const incompleteTeam = [];
+                const missingSummary = [];
+
+                for (const row of ballRows) {
+                    const key = `${row.innings}-${row.over}`;
+                    overCounts[key] = (overCounts[key] || 0) + 1;
+                    if (row.player_count === 0) emptyBalls.push(row);
+                    if (row.player_count !== 11) incompleteTeam.push(row);
+                    if (row.missing_players > 0) missingSummary.push(row);
+                }
+
+                const missingBalls = Object.entries(overCounts)
+                    .filter(([, count]) => count < 6)
+                    .map(([key, count]) => {
+                        const [innings, over] = key.split('-');
+                        return { innings, over, ball_count: count };
+                    });
+
+                const totalOvers = [...new Set(ballRows.map(r => `${r.innings}-${r.over}`))].length;
+                const totalBalls = ballRows.length;
+
+                let resultHTML = `<h3>Health Check Summary</h3>
+                    <ul>
+                        <li><b>Total Balls:</b> ${totalBalls}</li>
+                        <li><b>Total Unique Overs:</b> ${totalOvers}</li>
+                        <li><b>Missing Balls in Overs:</b> ${missingBalls.length}</li>
+                        <li><b>Empty Balls:</b> ${emptyBalls.length}</li>
+                        <li><b>Balls with Incomplete Teams:</b> ${incompleteTeam.length}</li>
+                        <li><b>Balls with Missing Players:</b> ${missingSummary.length}</li>
+                    </ul>`;
+
+                document.getElementById('result').innerHTML = resultHTML;
+
+                const csv = Papa.unparse(ballRows);
+                const blob = new Blob([csv], { type: 'text/csv' });
+                const url = URL.createObjectURL(blob);
+
+                const link = document.getElementById('downloadLink');
+                link.setAttribute('href', url);
+                link.setAttribute('download', 't20_ball_by_ball.csv');
+                link.style.display = 'inline-block';
+
+                // === Overs Summary CSV ===
+                const oversSummary = Object.entries(overCounts).map(([key, count]) => {
+                    const [innings, over] = key.split('-');
+                    return { innings, over, ball_count: count };
+                });
+                const oversCSV = Papa.unparse(oversSummary);
+                const oversBlob = new Blob([oversCSV], { type: 'text/csv' });
+                const oversUrl = URL.createObjectURL(oversBlob);
+
+                const link2 = document.getElementById('downloadLink2');
+                link2.setAttribute('href', oversUrl);
+                link2.setAttribute('download', 'balls_per_over.csv');
+                link2.style.display = 'inline-block';
+                } catch (err) {
+                alert('Error processing the file. Please ensure it is in the correct format.');
+                console.error(err);
+            }
+        };
+        reader.readAsText(input);
+    }
+    </script>
+</body>
+</html>
